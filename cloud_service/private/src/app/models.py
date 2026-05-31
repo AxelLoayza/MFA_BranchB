@@ -67,6 +67,10 @@ class EnrollmentCloudRequest(BaseModel):
         max_length=5,
         description="5 firmas normalizadas para extraer master feature"
     )
+    representation_strategy: str = Field(
+        default="cloud_medoid",
+        description="Estrategia de representación gestionada por el servicio privado"
+    )
 
 class MasterFeatureResponse(BaseModel):
     """Respuesta con el vector de características maestro"""

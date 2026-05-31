@@ -109,9 +109,9 @@ class EnrollmentRequest(BaseModel):
         max_length=5,
         description="Exactamente 5 firmas para el enrolamiento de biometría"
     )
-    representation_strategy: Literal["dtw_medoid"] = Field(
-        default="dtw_medoid",
-        description="Estrategia de enrolamiento biometrico"
+    representation_strategy: Literal["cloud_medoid"] = Field(
+        default="cloud_medoid",
+        description="Estrategia de enrolamiento biométrico gestionada por el cloud service"
     )
 
 

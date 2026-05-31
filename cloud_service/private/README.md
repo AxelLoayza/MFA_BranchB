@@ -13,6 +13,66 @@ Servicio en la nube para validación de firmas biométricas usando LSTM. Recibe 
 ✅ **TLS/HTTPS**: Soporte para certificados (opcional en desarrollo)
 ✅ **Logging**: Registro detallado de operaciones
 
+## Resultados del análisis top-20 de drift
+
+### Objetivo
+
+Identificar los usuarios con mayor separación entre la fase de enrolamiento y la fase de prueba genuina, y comprobar si la diferencia observada se reduce al cambiar la estrategia de truncado de la firma.
+
+### Datos analizados
+
+El ranking de drift se generó a partir de la comparación entre el medoid del enrolamiento y las firmas genuinas de prueba. Los resultados quedaron registrados en [top_20_drift_users.csv](top_20_drift_users.csv) y [top_20_drift_users.json](top_20_drift_users.json).
+
+Los usuarios con mayor brecha observada fueron, entre otros, `U38`, `U26`, `U36`, `U12`, `U11` y `U29`.
+
+Ejemplos de firmas usadas como referencia en el diagnóstico:
+
+- `U38S4` como medoid de enrolamiento y `U38S14` como foco de prueba.
+- `U26S9` como medoid de enrolamiento y `U26S19` como foco de prueba.
+- `U36S8` como medoid de enrolamiento y `U36S11` como foco de prueba.
+
+### Resultados de truncado
+
+La comparativa entre variantes de truncado quedó en [truncation_comparison/summary.json](truncation_comparison/summary.json) y [truncation_comparison/truncation_comparison_summary.csv](truncation_comparison/truncation_comparison_summary.csv).
+
+Resumen cuantitativo sobre los 20 usuarios analizados:
+
+- `intelligent` produjo menor DTW en 6 usuarios.
+- `preserve_tail` produjo menor DTW en 4 usuarios.
+- 10 usuarios quedaron en empate o con diferencia despreciable.
+
+### Interpretación
+
+Los datos muestran que no existe una única regla de truncado válida para todos los usuarios. En varios casos el drift aparece de forma más clara hacia el tramo final de la firma, pero no en todos los usuarios ni con la misma magnitud. Esto indica que el problema no debe resolverse con reglas de inferencia por usuario en producción.
+
+La lectura más sólida es la siguiente: las firmas con mayor drift deben tratarse como casos de hard-mining, y la robustez frente a variaciones del tramo final debe aprenderse durante el reentrenamiento, no imponerse como lógica fija por usuario.
+
+### Artefactos de apoyo
+
+- Paquete de hard-mining: [hard_mining_top_users](hard_mining_top_users)
+- Rutas del paquete: [hard_mining_paths.csv](hard_mining_paths.csv)
+- Comparativas por usuario: [truncation_comparison/](truncation_comparison/)
+
+### Limitaciones
+
+Este diagnóstico describe una tendencia observada en el conjunto analizado, no una regla universal del dominio. Antes de cualquier reentrenamiento global conviene validar que la mejora se mantiene en evaluación controlada y que no se degrada el rendimiento en usuarios no problemáticos.
+
+### Estrategia de continuación
+
+La siguiente iteración debe mantenerse sin ramificaciones por usuario en inferencia y con una validación explícita de cada fuente de drift observada.
+
+1. **Inferencia monolítica**
+  El preprocesamiento en producción debe ser único para todos los usuarios. No se deben introducir reglas condicionales por identidad porque aumentan la complejidad operativa y hacen el comportamiento menos predecible.
+
+2. **Entrenamiento híbrido con exposición total**
+  El reentrenamiento debe incluir ambas variantes geométricas de la firma, especialmente en los casos de hard-mining: la versión con truncado inteligente y la versión que preserva la cola. El objetivo es que el modelo aprenda invariancia frente a cambios locales del trazo.
+
+3. **Aislamiento del drift por componente**
+  Antes de aprobar el modelo hay que medir por separado el efecto del resampling, del truncado y de la normalización. Esto permite distinguir si la separación entre enrolamiento y prueba proviene de la cola final, de artefactos de interpolación o de un cambio real en la firma.
+
+4. **Validación antes de decisión final**
+  Cualquier mejora debe verificarse contra el baseline en un escenario controlado, con especial atención a usuarios no problemáticos para evitar sobreajuste al conjunto top-20.
+
 ## Estructura del Proyecto
 
 ```

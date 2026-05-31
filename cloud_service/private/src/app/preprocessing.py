@@ -15,7 +15,8 @@ def preprocess_signature(
     stroke_points: List,
     real_length: int,
     target_frequency: int = 100,
-    target_length: int = 400
+    target_length: int = 400,
+    normalization_mode: str = "balanced"
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Complete preprocessing pipeline for signature data
@@ -65,7 +66,7 @@ def preprocess_signature(
     logger.info(f"Step 4-6: Extracted features: shape={features.shape}")
     
     # Step 7: Normalización por feature
-    features_normalized = normalize_features(features)
+    features_normalized = normalize_features(features, mode=normalization_mode)
     logger.info(f"Step 7: Normalized features")
     
     # Validar normalización
@@ -100,20 +101,42 @@ def generate_master_feature(list_of_signatures: List[Tuple[np.ndarray, np.ndarra
     """
     logger.info(f"Generando Feature Maestro a partir de {len(list_of_signatures)} firmas")
     
-    # Extraer solo los tensores de características y validar forma
-    features_only = []
-    for f, m in list_of_signatures:
-        if f.shape != (400, 8):
-            raise ValueError(f"Dimensión incorrecta en Tensor. Esperado (400,8), recibido {f.shape}")
-        features_only.append(f)
-        
-    # Apilamos en un nuevo eje: Resulta en tensor de shape (5, 400, 8)
-    stacked = np.stack(features_only, axis=0)
-    
-    # Calculamos los promedios y tolerancias a lo largo del eje 0 (entre las 5 firmas)
+    # Manejo de máscara: cada elemento puede ser (features, mask) o solo features.
+    # Normalizamos las posiciones de padding a NaN para ignorarlas en las estadísticas.
+    processed = []
+    for item in list_of_signatures:
+        if isinstance(item, tuple) or isinstance(item, list):
+            f, m = item
+        else:
+            # Compatibilidad: si reciben solo el tensor de features
+            f = item
+            m = np.ones(f.shape[0], dtype=bool)
+
+        if f.shape[1] != 8:
+            raise ValueError(f"Dimensión incorrecta en Tensor. Esperado (*,8), recibido {f.shape}")
+
+        # Crear copia y marcar padding como NaN para que np.nanmean/std lo ignore
+        f_copy = f.astype(np.float64, copy=True)
+        # Aceptar m siendo booleano o 0/1
+        mask_bool = np.asarray(m).astype(bool)
+        if mask_bool.shape[0] != f_copy.shape[0]:
+            raise ValueError("Mask length does not match feature sequence length")
+
+        # Setear las filas de padding a NaN
+        f_copy[~mask_bool, :] = np.nan
+        processed.append(f_copy)
+
+    # Apilamos en un nuevo eje: shape (N, T, 8)
+    stacked = np.stack(processed, axis=0)
+
+    # Calculamos los promedios y desviaciones ignorando NaNs (padding)
     mean_tensor = np.nanmean(stacked, axis=0)
     std_tensor = np.nanstd(stacked, axis=0)
     
+    # Reemplazar posibles NaNs residuales (ej. columna totalmente padding) por 0
+    mean_tensor = np.nan_to_num(mean_tensor, nan=0.0)
+    std_tensor = np.nan_to_num(std_tensor, nan=1.0)
+
     return {
         "mean": mean_tensor.tolist(),
         "std": std_tensor.tolist()
@@ -429,13 +452,29 @@ def extract_advanced_features(sequence: np.ndarray) -> np.ndarray:
     return features
 
 
-def normalize_features(features: np.ndarray) -> np.ndarray:
+def _load_global_stats():
+    """Try to load global stats (mean/std) from Task2 artifacts if available."""
+    try:
+        from pathlib import Path
+        base = Path(__file__).resolve().parents[2]  # cloud_service/private
+        stats_path = base / "Task2_Embedding" / "global_stats.json"
+        if stats_path.exists():
+            import json
+            with open(stats_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        return None
+    return None
+
+
+def normalize_features(features: np.ndarray, mode: str = "balanced") -> np.ndarray:
     """
-    Normalización por feature según el tipo:
-    - x, y: Min-Max a [0, 1]
-    - vx, vy, v_magnitude, curvature: Z-score
-    - theta: Normalizar a [-1, 1] (dividir por π)
-    - pressure: Ya está en [0, 1]
+    Normalización por feature. Modos disponibles:
+    - "per_sample": normalización basada únicamente en estadísticas de la muestra (comportamiento previo)
+    - "global": usa estadísticas globales si están disponibles (min/max y mean/std del master)
+    - "balanced": centra por muestra (invariancia traslación) y escala por std global robusta si existe
+
+    Nota: no se cambian el número de características para preservar compatibilidad con el modelo.
     
     Args:
         features: Array (n, 8) sin normalizar
@@ -443,35 +482,116 @@ def normalize_features(features: np.ndarray) -> np.ndarray:
     Returns:
         np.ndarray: Features normalizadas (n, 8)
     """
-    normalized = features.copy()
-    
-    # Features 0-1: x, y - Min-Max a [0, 1]
+    normalized = features.copy().astype(np.float64)
+
+    mode = (mode or "balanced").lower()
+    global_stats = _load_global_stats()
+
+    # PER-SAMPLE: behavior similar to previous implementation (statistics from the sample)
+    if mode == "per_sample":
+        # x,y min-max per sample
+        for i in [0, 1]:
+            min_val = features[:, i].min()
+            max_val = features[:, i].max()
+            if max_val > min_val:
+                normalized[:, i] = (features[:, i] - min_val) / (max_val - min_val)
+
+        for i in [2, 3, 4, 6]:
+            mean_val = features[:, i].mean()
+            std_val = features[:, i].std()
+            if std_val > 0:
+                normalized[:, i] = (features[:, i] - mean_val) / std_val
+
+        theta_mean = features[:, 5].mean()
+        theta_std = features[:, 5].std()
+        if theta_std > 0:
+            normalized[:, 5] = (features[:, 5] - theta_mean) / theta_std
+        else:
+            normalized[:, 5] = 0.0
+
+        return normalized
+
+    # GLOBAL: try to use loaded global stats; fall back to per-sample when missing
+    if mode == "global":
+        if global_stats is not None:
+            # x,y use global min/max if provided, else per-sample
+            try:
+                gmin = np.array(global_stats.get("min", []))
+                gmax = np.array(global_stats.get("max", []))
+                for i in [0, 1]:
+                    if gmax.size > i and gmax[i] > gmin[i]:
+                        normalized[:, i] = (features[:, i] - gmin[i]) / (gmax[i] - gmin[i])
+                    else:
+                        mn = features[:, i].min(); mx = features[:, i].max()
+                        if mx > mn:
+                            normalized[:, i] = (features[:, i] - mn) / (mx - mn)
+
+                # use global mean/std for dynamic features where available
+                gmean = np.array(global_stats.get("mean", []))
+                gstd = np.array(global_stats.get("std", []))
+                for i in [2, 3, 4, 5, 6]:
+                    if gstd.size > i and gstd[i] > 1e-6:
+                        normalized[:, i] = (features[:, i] - gmean[i]) / gstd[i]
+                    else:
+                        m = features[:, i].mean(); s = features[:, i].std()
+                        if s > 0:
+                            normalized[:, i] = (features[:, i] - m) / s
+
+                return normalized
+            except Exception:
+                # fallback
+                mode = "per_sample"
+
+    # BALANCED (default): center per-sample (remove mean for x/y) and scale by global std if available
+    # This provides translation invariance while preserving scale relations across users
+    # Step A: center x,y per-sample
     for i in [0, 1]:
-        min_val = features[:, i].min()
-        max_val = features[:, i].max()
-        if max_val > min_val:
-            normalized[:, i] = (features[:, i] - min_val) / (max_val - min_val)
-    
-    # Features 2-4, 6: vx, vy, v_magnitude, curvature - Z-score
-    for i in [2, 3, 4, 6]:
-        mean_val = features[:, i].mean()
-        std_val = features[:, i].std()
-        if std_val > 0:
-            normalized[:, i] = (features[:, i] - mean_val) / std_val
-    
-    # Feature 5: theta_unwrap - Z-score (NO dividir por π)
-    # theta_unwrap puede estar en cualquier rango después del unwrap (±10π, ±20π, etc.)
-    # Mejor usar Z-score para normalizar como las otras features dinámicas
-    theta_mean = features[:, 5].mean()
-    theta_std = features[:, 5].std()
-    if theta_std > 0:
-        normalized[:, 5] = (features[:, 5] - theta_mean) / theta_std
+        mu = features[:, i].mean()
+        normalized[:, i] = features[:, i] - mu
+
+    # Step B: scale dynamic features by robust global std if available
+    if global_stats is not None:
+        try:
+            gstd = np.array(global_stats.get("std", []))
+            # apply robust clipping to gstd (avoid very small values)
+            for i in [0, 1, 2, 3, 4, 5, 6]:
+                if gstd.size > i and gstd[i] > 1e-6:
+                    normalized[:, i] = normalized[:, i] / max(gstd[i], 1e-6)
+                else:
+                    s = features[:, i].std()
+                    if s > 1e-6:
+                        normalized[:, i] = normalized[:, i] / s
+        except Exception:
+            # fallback to per-sample std
+            for i in [2, 3, 4, 5, 6]:
+                s = features[:, i].std()
+                if s > 0:
+                    normalized[:, i] = normalized[:, i] / s
+    else:
+        # No global stats: use per-sample std as fallback for scale
+        for i in [2, 3, 4, 5, 6]:
+            s = features[:, i].std()
+            if s > 0:
+                normalized[:, i] = normalized[:, i] / s
+
+    # Finally, map x,y to [0,1] range by robust min/max (clip percentiles)
+    for i in [0, 1]:
+        low = np.percentile(normalized[:, i], 1)
+        high = np.percentile(normalized[:, i], 99)
+        if high > low:
+            normalized[:, i] = (normalized[:, i] - low) / (high - low)
+            normalized[:, i] = np.clip(normalized[:, i], 0.0, 1.0)
+
+    # Theta: normalize by its std
+    tstd = normalized[:, 5].std()
+    if tstd > 0:
+        normalized[:, 5] = normalized[:, 5] / tstd
     else:
         normalized[:, 5] = 0.0
-    
-    # Feature 7: pressure - Ya está en [0, 1], no hacer nada
-    # normalized[:, 7] = features[:, 7]
-    
+
+    # Pressure keep as-is
+    normalized[:, 7] = features[:, 7]
+
     return normalized
 
 

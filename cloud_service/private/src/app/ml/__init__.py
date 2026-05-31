@@ -8,6 +8,7 @@ from .lstm_model import (
     TENSORFLOW_AVAILABLE
 )
 from .training import SyntheticDataGenerator, QuickTrainer
+from .embedding_model import TripletEmbeddingModel
 
 __all__ = [
     "LSTMBiometricModel",
@@ -15,5 +16,6 @@ __all__ = [
     "get_model",
     "TENSORFLOW_AVAILABLE",
     "SyntheticDataGenerator",
-    "QuickTrainer"
+    "QuickTrainer",
+    "TripletEmbeddingModel"
 ]

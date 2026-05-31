@@ -12,13 +12,13 @@ from .models import StrokePoint, EnrollmentSignatureRequest
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-def send_enrollment_to_ml_service(signatures: List[Dict[str, Any]], representation_strategy: str = "dtw_medoid") -> Dict[str, Any]:
+def send_enrollment_to_ml_service(signatures: List[Dict[str, Any]], representation_strategy: str = "cloud_medoid") -> Dict[str, Any]:
     """
     Envía 5 firmas crudas al microservicio Cloud para solicitar el template
-    de enrolamiento basado en DTW medoid.
+    de enrolamiento gestionado por el servicio privado.
     
     Args:
-       signatures: Lista de 5 diccionarios con la estructura:
+    signatures: Lista de 5 diccionarios con la estructura:
                     {"timestamp": str, "stroke_points": [...], "stroke_duration_ms": int}
     """
     try:

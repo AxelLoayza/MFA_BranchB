@@ -97,7 +97,7 @@ async def enroll_biometric_master(request: EnrollmentRequest) -> EnrollmentRespo
     """
     Endpoint intermedio para registro.
     Toma 5 firmas crudas desde Node.js, valida estructura y tamaño,
-    y solicita al cloud_service el template de enrolamiento basado en DTW medoid.
+    y solicita al cloud_service el template de enrolamiento gestionado en la nube.
     """
     logger.info(f"Recibiendo solicitud de enrolamiento con {len(request.signatures)} firmas")
     
@@ -122,7 +122,7 @@ async def enroll_biometric_master(request: EnrollmentRequest) -> EnrollmentRespo
         # Enviar a cloud_service/api/biometric/enroll
         cloud_response = send_enrollment_to_ml_service(raw_signatures, request.representation_strategy)
         
-        # La respuesta contiene el template de enrolamiento (DTW medoid)
+        # La respuesta contiene el template de enrolamiento calculado por el cloud service
         return EnrollmentResponse(
             status="success",
             message="Biometric enrollment template calculated successfully",
